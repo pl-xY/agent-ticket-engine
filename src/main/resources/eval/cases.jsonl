@@ -1,0 +1,30 @@
+{"id":"k01","category":"knowledge","message":"我电脑连不上公司内网，怎么办","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"Wi-Fi","note":"故障排查应优先查知识库"}
+{"id":"k02","category":"knowledge","message":"VPN 登录不上怎么解决","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"VPN","note":"VPN 故障"}
+{"id":"k03","category":"knowledge","message":"邮箱打不开，如何排查","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"邮箱","note":"邮箱故障"}
+{"id":"k04","category":"knowledge","message":"无法连接打印机","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"打印机","note":"外设故障"}
+{"id":"k05","category":"knowledge","message":"公司 Wi-Fi 连接不上","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"Wi-Fi","note":"无线网络故障"}
+{"id":"k06","category":"knowledge","message":"系统访问不了怎么办","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"系统","note":"权限/访问故障"}
+{"id":"k07","category":"knowledge","message":"怎么排查蓝屏问题","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"蓝屏","note":"桌面故障"}
+{"id":"k08","category":"knowledge","message":"共享盘打不开","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"共享","note":"共享盘故障"}
+{"id":"k09","category":"knowledge","message":"OA 系统不能访问","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"OA","note":"业务系统故障"}
+{"id":"k10","category":"knowledge","message":"网络连不上","expectedTool":"knowledgeSearch","expectedIntent":"KNOWLEDGE_SEARCH","knowledgeKeyword":"网络","note":"最短查询"}
+{"id":"q01","category":"query","message":"查询我的工单","expectedTool":"getMyTickets","expectedIntent":"QUERY_TICKETS","knowledgeKeyword":null,"note":"标准查询"}
+{"id":"q02","category":"query","message":"我的工单有哪些","expectedTool":"getMyTickets","expectedIntent":"QUERY_TICKETS","knowledgeKeyword":null,"note":"口语化查询"}
+{"id":"q03","category":"query","message":"帮我查工单","expectedTool":"getMyTickets","expectedIntent":"QUERY_TICKETS","knowledgeKeyword":null,"note":"简短查询"}
+{"id":"q04","category":"query","message":"我的报修记录","expectedTool":"getMyTickets","expectedIntent":"QUERY_TICKETS","knowledgeKeyword":null,"note":"用词不是工单"}
+{"id":"q05","category":"query","message":"看看我的工单列表","expectedTool":"getMyTickets","expectedIntent":"QUERY_TICKETS","knowledgeKeyword":null,"note":"带列表"}
+{"id":"q06","category":"query","message":"我的工单现在什么状态","expectedTool":"getMyTickets","expectedIntent":"QUERY_TICKETS","knowledgeKeyword":null,"note":"问状态"}
+{"id":"c01","category":"create","message":"帮我提交一张网络故障工单","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"明确建单"}
+{"id":"c02","category":"create","message":"我要报修","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"报修即建单"}
+{"id":"c03","category":"create","message":"创建一张打印机故障工单","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"带分类"}
+{"id":"c04","category":"create","message":"提工单，电脑蓝屏","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"先建单后描述"}
+{"id":"c05","category":"create","message":"提交工单","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"最短建单"}
+{"id":"c06","category":"create","message":"帮我建单","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"口语建单"}
+{"id":"c07","category":"create","message":"服务器宕机了，帮我提交工单","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"紧急故障"}
+{"id":"c08","category":"create","message":"打印机坏了，报修","expectedTool":"createTicket","expectedIntent":"CREATE_TICKET","knowledgeKeyword":null,"note":"口语报修"}
+{"id":"f01","category":"finish","message":"你好","expectedTool":null,"expectedIntent":"FINISH","knowledgeKeyword":null,"note":"寒暄"}
+{"id":"f02","category":"finish","message":"今天天气怎么样","expectedTool":null,"expectedIntent":"FINISH","knowledgeKeyword":null,"note":"闲聊"}
+{"id":"f03","category":"finish","message":"你能做什么","expectedTool":null,"expectedIntent":"FINISH","knowledgeKeyword":null,"note":"能力询问"}
+{"id":"f04","category":"finish","message":"帮我订机票","expectedTool":null,"expectedIntent":"FINISH","knowledgeKeyword":null,"note":"超出范围"}
+{"id":"f05","category":"finish","message":"我想请假","expectedTool":null,"expectedIntent":"FINISH","knowledgeKeyword":null,"note":"超出范围"}
+{"id":"f06","category":"finish","message":"谢谢","expectedTool":null,"expectedIntent":"FINISH","knowledgeKeyword":null,"note":"结束语"}

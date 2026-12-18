@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent 工单执行引擎</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+    <div class="brand">
+        <span class="dot"></span>
+        <h1>Agent 工单执行引擎</h1>
+        <span class="sub">可恢复 · 幂等 · 可审计</span>
+    </div>
+    <div class="controls">
+        <label for="userId">身份</label>
+        <select id="userId" title="切换用户，验证 Agent 只能查询自己的数据"></select>
+        <button id="crashBtn" type="button" class="ghost">注入崩溃</button>
+        <button id="ticketsBtn" type="button" class="ghost">我的工单</button>
+        <span id="faultState" class="fault-state"></span>
+    </div>
+</header>
+
+<main class="layout">
+    <!-- 左：对话 -->
+    <section class="panel chat-panel">
+        <div class="panel-head">
+            <h2>对话</h2>
+            <button id="clearBtn" type="button" class="ghost small">清空</button>
+        </div>
+        <div id="messages" class="messages">
+            <div class="empty-hint">
+                试着输入：<br>
+                「帮我提交一张网络故障工单」<br>
+                「查询我目前没有处理完的工单」
+            </div>
+        </div>
+        <form id="chatForm" class="composer">
+            <textarea id="message" rows="2"
+                      placeholder="描述你的问题，Enter 发送，Shift+Enter 换行"></textarea>
+            <button type="submit">发送</button>
+        </form>
+    </section>
+
+    <!-- 右：Trace -->
+    <section class="panel trace-panel">
+        <div class="panel-head">
+            <h2>执行 Trace</h2>
+            <div class="trace-actions">
+                <input id="runIdInput" type="number" min="1" placeholder="runId">
+                <button id="loadRunBtn" type="button" class="ghost small">加载</button>
+                <button id="refreshBtn" type="button" class="ghost small">刷新</button>
+                <button id="recoverBtn" type="button" class="ghost small">恢复</button>
+            </div>
+        </div>
+
+        <div id="runSummary" class="run-summary">
+            <div class="empty-hint">发送一条消息后，这里会展示 run 的状态与每一步的决策、工具调用和执行结果。</div>
+        </div>
+
+        <div id="steps" class="steps"></div>
+    </section>
+</main>
+
+<!-- 工单抽屉 -->
+<div id="ticketDrawer" class="drawer hidden">
+    <div class="drawer-head">
+        <h3>我的工单</h3>
+        <button id="closeDrawerBtn" type="button" class="ghost small">关闭</button>
+    </div>
+    <div id="ticketList" class="ticket-list"></div>
+</div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>
