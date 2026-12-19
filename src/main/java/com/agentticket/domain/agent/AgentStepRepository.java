@@ -79,13 +79,13 @@ public class AgentStepRepository {
                 """
                 INSERT INTO agent_step (
                     run_id, step_no, step_type, decision_summary, intent,
-                    action_name, status, started_at, finished_at
-                ) VALUES (?, ?, 'DECISION', ?, ?, ?, 'SUCCEEDED', now(), now())
+                    action_name, action_args, status, started_at, finished_at
+                ) VALUES (?, ?, 'DECISION', ?, ?, ?, CAST(? AS JSONB), 'SUCCEEDED', now(), now())
                 RETURNING id
                 """,
                 (rs, i) -> rs.getLong("id"),
                 runId, stepNo, decision.summary(), decision.intent(),
-                decision.tool());
+                decision.tool(), toJson(decision.args()));
         return ids.get(0);
     }
 

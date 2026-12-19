@@ -7,6 +7,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.concurrent.TimeUnit;
+import org.springframework.beans.factory.annotation.Value;
 
 /**
  * 定时恢复扫描。
@@ -27,11 +29,15 @@ public class RecoveryScheduler {
         this.recoveryService = recoveryService;
     }
 
-    @Scheduled(fixedDelay = 30_000L, initialDelay = 60_000L)
+    @Value("${app.recovery.stale-step-threshold-seconds:300}")
+    private long staleSeconds;
+
+    @Scheduled(fixedDelayString = "${app.recovery.scan-interval-seconds:30}",
+            timeUnit = TimeUnit.SECONDS, initialDelay = 60)
     public void scan() {
-        // 只处理 5 分钟前的 run，避免把正在正常执行的 run 当作崩溃接管
+        // 只处理 超过无进展阈值的 run，避免把正在正常执行的 run 当作崩溃接管
         AgentRecoveryService.RecoveryReport report =
-                recoveryService.recoverStale(Instant.now().minusSeconds(300));
+                recoveryService.recoverStale(Instant.now().minusSeconds(staleSeconds));
         if (report.scanned() > 0) {
             log.info("Recovery scan: scanned={} resumed={} skipped={} manual={}",
                     report.scanned(), report.resumed(), report.skipped(), report.manual());

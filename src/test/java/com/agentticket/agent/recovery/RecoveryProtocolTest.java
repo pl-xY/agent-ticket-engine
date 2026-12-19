@@ -60,7 +60,7 @@ class RecoveryProtocolTest {
     private AgentRun runningRun;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         runRepository = mock(AgentRunRepository.class);
         stepRepository = mock(AgentStepRepository.class);
         toolRegistry = mock(ToolRegistry.class);
@@ -77,8 +77,11 @@ class RecoveryProtocolTest {
         when(toolRegistry.contains(TOOL)).thenReturn(true);
         when(toolRegistry.get(TOOL)).thenReturn(tool);
         when(tool.name()).thenReturn(TOOL);
+        when(stepRepository.markSucceeded(eq(STEP_ID), any(), any())).thenReturn(1);
         when(userLookup.require(1L)).thenReturn(new CurrentUser(1L, "alice", Set.of("EMPLOYEE")));
 
+        when(agentExecutor.executeTool(eq(tool), any(), any(), any())).thenAnswer(invocation ->
+                tool.execute(invocation.getArgument(1), invocation.getArgument(2)));
         recoveryService = new AgentRecoveryService(
                 runRepository, stepRepository, toolRegistry, agentExecutor, userLookup);
     }
@@ -164,6 +167,16 @@ class RecoveryProtocolTest {
         assertThat(outcome).isEqualTo(AgentRecoveryService.RecoveryOutcome.MANUAL_INTERVENTION);
         verify(tool, never()).reconcile(any());
         verify(tool, never()).execute(any(), any());
+        verify(agentExecutor, never()).resume(anyLong());
+    }
+
+    @Test
+    void changedStepDuringReconciliationDoesNotResume() {
+        stubPendingTool(StepStatus.RUNNING);
+        when(tool.supportsReconciliation()).thenReturn(true);
+        when(tool.reconcile(KEY)).thenReturn(Optional.of(Map.of("success", true)));
+        when(stepRepository.markSucceeded(eq(STEP_ID), any(), any())).thenReturn(0);
+        assertThat(recoveryService.recover(RUN_ID)).isEqualTo(AgentRecoveryService.RecoveryOutcome.SKIPPED);
         verify(agentExecutor, never()).resume(anyLong());
     }
 

@@ -1,6 +1,8 @@
 package com.agentticket.domain.agent;
 
 import com.agentticket.common.enums.RunStatus;
+import com.agentticket.common.exception.ActiveRunLimitException;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -22,7 +24,10 @@ public class AgentRunRepository {
 
     private final JdbcTemplate jdbc;
 
-    public AgentRunRepository(JdbcTemplate jdbc) {
+    private final AgentProperties properties;
+
+    public AgentRunRepository(JdbcTemplate jdbc, AgentProperties properties) {
+        this.properties = properties;
         this.jdbc = jdbc;
     }
 
@@ -50,8 +55,15 @@ public class AgentRunRepository {
         return ts == null ? null : ts.toInstant();
     }
 
+    // 同一用户的准入串行化。锁仅持有到插入提交，模型与工具不在事务内。
+    @Transactional
     public long create(String runNo, long userId, String sessionId, String userMessage,
                        int tokenBudget, Instant deadline, String requestKey) {
+        jdbc.queryForObject("SELECT id FROM sys_user WHERE id = ? FOR UPDATE", Long.class, userId);
+        if (countActiveByUser(userId) >= properties.maxActiveRunsPerUser()) {
+            throw new ActiveRunLimitException("Too many active runs for user " + userId
+                    + " (limit " + properties.maxActiveRunsPerUser() + ")");
+        }
         List<Long> ids = jdbc.query(
                 """
                 INSERT INTO agent_run (run_no, user_id, session_id, user_message,
@@ -123,7 +135,7 @@ public class AgentRunRepository {
                 UPDATE agent_run
                 SET status = ?, error_message = ?, final_answer = ?,
                     finished_at = now(), version = version + 1
-                WHERE id = ? AND version = ?
+                WHERE id = ? AND version = ? AND status = 'RUNNING'
                 """,
                 status.name(), errorMessage, finalAnswer, id, expectedVersion);
     }

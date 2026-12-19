@@ -20,6 +20,11 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import com.agentticket.common.exception.ActiveRunLimitException;
 import java.util.List;
 import java.util.Set;
 
@@ -119,6 +124,89 @@ class AgentRecoveryIntegrationTest {
         assertThat(countTickets()).isEqualTo(1);
         assertThat(runRepository.findById(result.runId()).orElseThrow().status())
                 .isEqualTo(RunStatus.SUCCEEDED);
+    }
+
+    @Test
+    void staleScanRecoversCommittedReceiptAfterDeadline() {
+        faultInjection.arm();
+        var result = agentExecutor.execute("s", "网络连不上，请直接报修", "receipt");
+        String number = jdbc.queryForObject("SELECT ticket_no FROM ticket", String.class);
+        ageRun(result.runId());
+
+        var report = recoveryService.recoverStale(Instant.now().minusSeconds(300));
+        assertThat(report.resumed()).isOne();
+        var replay = agentExecutor.execute("s", "网络连不上，请直接报修", "receipt");
+        assertThat(replay.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(replay.answer()).contains(number);
+        assertThat(countTickets()).isOne();
+        var steps = stepRepository.findByRun(result.runId());
+        assertThat(steps).hasSize(2);
+        assertThat(steps.get(0).actionArgs()).isEqualTo(steps.get(1).actionArgs());
+        assertThat(steps.get(1).observation()).containsEntry("reconciled", true);
+    }
+
+    @Test
+    void staleScanNeverCreatesMissingTicketAfterDeadline() {
+        faultInjection.arm();
+        var result = agentExecutor.execute("s", "帮我建单");
+        jdbc.update("DELETE FROM ticket");
+        ageRun(result.runId());
+        assertThat(recoveryService.recoverStale(Instant.now().minusSeconds(300)).manual()).isOne();
+        assertThat(countTickets()).isZero();
+        assertThat(runRepository.findById(result.runId()).orElseThrow().status())
+                .isEqualTo(RunStatus.WAITING_APPROVAL);
+    }
+
+    private void ageRun(long id) {
+        jdbc.update("UPDATE agent_run SET created_at=now()-interval '10 minutes', "
+                + "deadline=now()-interval '8 minutes' WHERE id=?", id);
+        jdbc.update("UPDATE agent_step SET started_at=now()-interval '9 minutes' WHERE run_id=?", id);
+    }
+
+    @Test
+    void sameKeyReplaysEvenWhenAllSlotsTaken() throws Exception {
+        raceSubmissions(true);
+    }
+
+    @Test
+    void distinctKeysCannotBothTakeLastSlot() throws Exception {
+        raceSubmissions(false);
+    }
+
+    private void raceSubmissions(boolean sameKey) throws Exception {
+        faultInjection.arm(); // 保持首个任务 RUNNING，直到两个请求均完成准入。
+        var ready = new CountDownLatch(2);
+        var pool = Executors.newFixedThreadPool(2);
+        CurrentUser user = CurrentUserContext.require();
+        try {
+            var first = pool.submit(() -> submit(user, ready, "a"));
+            var second = pool.submit(() -> submit(user, ready, sameKey ? "a" : "b"));
+            long a = first.get(10, TimeUnit.SECONDS);
+            long b = second.get(10, TimeUnit.SECONDS);
+            if (sameKey) {
+                assertThat(a).isPositive().isEqualTo(b);
+            } else {
+                assertThat(Math.min(a, b)).isZero();
+                assertThat(Math.max(a, b)).isPositive();
+            }
+            assertThat(runRepository.countActiveByUser(aliceId)).isOne();
+            assertThat(countTickets()).isOne();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private long submit(CurrentUser user, CountDownLatch ready, String key) throws InterruptedException {
+        CurrentUserContext.set(user);
+        try {
+            ready.countDown();
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            return agentExecutor.execute("s", "我要报修", key).runId();
+        } catch (ActiveRunLimitException e) {
+            return 0;
+        } finally {
+            CurrentUserContext.clear();
+        }
     }
 
     private int countTickets() {

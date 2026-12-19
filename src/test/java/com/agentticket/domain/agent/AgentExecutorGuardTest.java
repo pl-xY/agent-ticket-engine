@@ -166,13 +166,13 @@ class AgentExecutorGuardTest {
     @Test
     void activeRunLimitRejectsNewRun() {
         executorWith(props(1000, 30, 1));
-        when(runRepository.countActiveByUser(1L)).thenReturn(1);
+        when(runRepository.create(anyString(), eq(1L), any(), any(), anyInt(), any(), any()))
+                .thenThrow(new ActiveRunLimitException("Too many active runs"));
 
         assertThatThrownBy(() -> executor.execute("session-1", "帮我建单"))
                 .isInstanceOf(ActiveRunLimitException.class)
                 .hasMessageContaining("Too many active runs");
-        verify(runRepository, never()).create(anyString(), anyLong(), any(), any(), anyInt(),
-                any(Instant.class), any());
+        verify(decider, never()).decide(anyString(), any());
     }
 
     // ------------------------------------------------------------------
@@ -242,6 +242,41 @@ class AgentExecutorGuardTest {
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
+
+    @Test
+    void modelCannotOverrideNegatedRequest() {
+        executorWith(props(1000, 30, 1));
+        stubRunStore();
+        var decision = AgentDecision.callTool("CREATE_TICKET", "createTicket", Map.of(), "create");
+        when(decider.decide(anyString(), any())).thenReturn(decision);
+        when(stepRepository.insertDecision(42L, 1, decision)).thenReturn(100L);
+        when(stepRepository.findById(100L)).thenReturn(Optional.of(decisionStep(100L, 1, "createTicket")));
+        assertThat(executor.execute("s", "不要报修").status()).isEqualTo(RunStatus.FAILED);
+        verify(stepRepository, never()).insertToolRunning(anyLong(), anyInt(), any(), any(), any(), any());
+    }
+
+    @Test
+    void finalAnswerCannotExceedBudget() {
+        executorWith(props(1000, 30, 1));
+        stubRunStore();
+        var decision = AgentDecision.finish("done").withUsage(999, 2);
+        when(decider.decide(anyString(), any())).thenReturn(decision);
+        when(stepRepository.insertDecision(42L, 1, decision)).thenReturn(100L);
+        when(stepRepository.findById(100L)).thenReturn(Optional.of(decisionStep(100L, 1, null)));
+        assertThat(executor.execute("s", "你好").status()).isEqualTo(RunStatus.FAILED);
+    }
+
+    @Test
+    void lastDecisionSlotCannotStartAnotherTool() {
+        executorWith(new AgentProperties(1, 1, 1000, 120, 30, 1));
+        stubRunStore();
+        var decision = AgentDecision.callTool("CREATE_TICKET", "createTicket", Map.of(), "create");
+        when(decider.decide(anyString(), any())).thenReturn(decision);
+        when(stepRepository.insertDecision(42L, 1, decision)).thenReturn(100L);
+        when(stepRepository.findById(100L)).thenReturn(Optional.of(decisionStep(100L, 1, "createTicket")));
+        assertThat(executor.execute("s", "我要报修").answer()).contains("Max steps exceeded");
+        verify(stepRepository, never()).insertToolRunning(anyLong(), anyInt(), any(), any(), any(), any());
+    }
 
     private void stubRunStore() {
         currentRun.set(null);

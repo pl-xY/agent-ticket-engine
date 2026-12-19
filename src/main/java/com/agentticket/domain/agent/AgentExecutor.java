@@ -7,6 +7,8 @@ import com.agentticket.agent.tool.ToolContext;
 import com.agentticket.agent.tool.ToolRegistry;
 import com.agentticket.agent.tool.ToolResult;
 import com.agentticket.common.enums.RunStatus;
+import com.agentticket.common.enums.StepType;
+import com.agentticket.common.enums.StepStatus;
 import com.agentticket.common.exception.ActiveRunLimitException;
 import com.agentticket.common.security.CurrentUser;
 import com.agentticket.common.security.CurrentUserContext;
@@ -15,6 +17,7 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -111,14 +114,6 @@ public class AgentExecutor {
             }
         }
 
-        // ---- 单用户并发 run 上限 ----
-        int active = runRepository.countActiveByUser(user.id());
-        if (active >= properties.maxActiveRunsPerUser()) {
-            throw new ActiveRunLimitException(
-                    "Too many active runs for user " + user.id()
-                            + " (limit " + properties.maxActiveRunsPerUser() + ")");
-        }
-
         String runNo = generateRunNo();
         long runId;
         try {
@@ -130,7 +125,8 @@ public class AgentExecutor {
                     properties.tokenBudget(),
                     Instant.now().plusSeconds(properties.runTimeoutSeconds()),
                     normalizedKey);
-        } catch (DuplicateKeyException e) {
+        } catch (DuplicateKeyException | ActiveRunLimitException e) {
+            if (normalizedKey == null) throw e;
             // 并发重复提交：唯一索引 (user_id, request_key) 兜底，返回已创建的 run
             AgentRun existing = runRepository.findByUserAndRequestKey(user.id(), normalizedKey)
                     .orElseThrow(() -> e);
@@ -163,18 +159,36 @@ public class AgentExecutor {
         String userMessage = run.userMessage() == null ? "" : run.userMessage();
         int stepNo = history.stream().mapToInt(AgentStep::stepNo).max().orElse(0);
         int tokensUsed = run.totalTokens();
+        int budget = Math.min(run.tokenBudget(), properties.tokenBudget());
         String answer = null;
 
         try {
-            while (stepNo < properties.maxSteps()) {
+            while (true) {
+                // 已提交的建单优先生成可信回执，即使恢复时已过期，也不再请求模型。
+                for (AgentStep step : history) {
+                    if (step.stepType() != StepType.TOOL || !"createTicket".equals(step.actionName())) continue;
+                    Map<String, Object> obs = step.observation();
+                    if (step.status() == StepStatus.SUCCEEDED && obs != null
+                            && Boolean.TRUE.equals(obs.get("success"))
+                            && obs.get("data") instanceof Map<?, ?> data
+                            && data.get("ticketNo") instanceof String ticketNo && !ticketNo.isBlank()) {
+                        String receipt = "已创建工单，工单号为 " + ticketNo;
+                        safeFinish(runId, RunStatus.SUCCEEDED, null, receipt);
+                        return new AgentRunResult(runId, runNo, RunStatus.SUCCEEDED, receipt);
+                    }
+                    return fail(runId, runNo, "未确认建单成功，请核对工单记录。");
+                }
+                if (stepNo >= properties.maxSteps()) {
+                    return fail(runId, runNo, "Max steps exceeded: " + properties.maxSteps());
+                }
                 // ---- 0) 硬约束守卫：截止时间与 Token 预算，任何一项触发都必须收尾 ----
                 if (run.deadline() != null && Instant.now().isAfter(run.deadline())) {
                     return fail(runId, runNo,
                             "Run deadline exceeded (" + properties.runTimeoutSeconds() + "s)");
                 }
-                if (tokensUsed >= properties.tokenBudget()) {
+                if (tokensUsed >= budget) {
                     return fail(runId, runNo,
-                            "Token budget exceeded: " + tokensUsed + "/" + properties.tokenBudget());
+                            "Token budget exceeded: " + tokensUsed + "/" + budget);
                 }
 
                 // ---- 1) 决策 ----
@@ -187,13 +201,24 @@ public class AgentExecutor {
                 long decisionStepId = stepRepository.insertDecision(runId, stepNo, decision);
                 history.add(stepRepository.findById(decisionStepId).orElseThrow());
 
+                if (run.deadline() != null && !Instant.now().isBefore(run.deadline())) {
+                    return fail(runId, runNo, "Run deadline exceeded after decision");
+                }
+                if (tokensUsed > budget || (!decision.done() && tokensUsed == budget)) {
+                    return fail(runId, runNo, "Token budget exceeded: " + tokensUsed + "/" + budget);
+                }
+                if ("ERROR".equals(decision.intent())) {
+                    return fail(runId, runNo, decision.answer());
+                }
                 if (decision.done()) {
                     answer = decision.answer();
                     break;
                 }
-                if (tokensUsed > properties.tokenBudget()) {
-                    return fail(runId, runNo,
-                            "Token budget exceeded: " + tokensUsed + "/" + properties.tokenBudget());
+                if (stepNo >= properties.maxSteps()) {
+                    return fail(runId, runNo, "Max steps exceeded: " + properties.maxSteps());
+                }
+                if ("createTicket".equals(decision.tool()) && !TicketIntent.allowsCreation(userMessage)) {
+                    return fail(runId, runNo, "未明确授权建单，未创建工单。");
                 }
 
                 // ---- 2) 工具执行：先落 RUNNING，再执行 ----
@@ -208,17 +233,14 @@ public class AgentExecutor {
                 try {
                     Tool tool = toolRegistry.get(decision.tool());
                     ToolContext context = new ToolContext(runId, stepNo, user, idempotencyKey);
-                    Future<ToolResult> future = toolPool.submit(
-                            () -> runToolWithUserContext(tool, context, decision.args()));
 
                     ToolResult result;
                     try {
-                        result = future.get(properties.toolTimeoutSeconds(), TimeUnit.SECONDS);
+                        result = executeTool(tool, context, decision.args(), run.deadline());
                     } catch (TimeoutException te) {
-                        future.cancel(true);
                         // 工具可能已经产生副作用也可能没有：按协议标记 UNKNOWN 并转人工
                         stepRepository.markUnknown(toolStepId,
-                                "tool timed out after " + properties.toolTimeoutSeconds() + "s");
+                                "tool timed out or run deadline reached");
                         safeFinish(runId, RunStatus.WAITING_APPROVAL,
                                 "Tool timeout, side effect unknown: " + decision.tool(), null);
                         return new AgentRunResult(runId, runNo, RunStatus.WAITING_APPROVAL,
@@ -244,8 +266,10 @@ public class AgentExecutor {
                     throw e;
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    stepRepository.markFailed(toolStepId, "interrupted while waiting for tool", null);
-                    throw new IllegalStateException("Interrupted while waiting for tool", e);
+                    stepRepository.markUnknown(toolStepId, "interrupted while waiting for tool");
+                    safeFinish(runId, RunStatus.WAITING_APPROVAL, "Tool result unknown after interruption", null);
+                    return new AgentRunResult(runId, runNo, RunStatus.WAITING_APPROVAL,
+                            "等待工具时被中断，结果待人工核实。");
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     int latencyMs = (int) (System.currentTimeMillis() - startedAt);
@@ -279,6 +303,28 @@ public class AgentExecutor {
         }
     }
 
+    /** 正常执行和恢复重试共享剩余时间、用户身份和取消逻辑。 */
+    public ToolResult executeTool(Tool tool, ToolContext context, Map<String, Object> args, Instant deadline)
+            throws TimeoutException, ExecutionException, InterruptedException {
+        long remaining = TimeUnit.SECONDS.toMillis(properties.toolTimeoutSeconds());
+        if (deadline != null) {
+            remaining = Math.min(remaining, Duration.between(Instant.now(), deadline).toMillis());
+        }
+        if (remaining <= 0) throw new TimeoutException("Run deadline exceeded");
+        Future<ToolResult> future = toolPool.submit(() -> {
+            if (deadline != null && !Instant.now().isBefore(deadline)) {
+                throw new TimeoutException("Run deadline exceeded before dispatch");
+            }
+            return runToolWithUserContext(tool, context, args);
+        });
+        try {
+            return future.get(remaining, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException | InterruptedException e) {
+            future.cancel(true);
+            throw e;
+        }
+    }
+
     /**
      * 在工具线程中恢复 CurrentUserContext：部分 Tool 经由 Service 间接依赖
      * ThreadLocal 身份（如 TicketService.getMine），而工具现在运行在独立线程上。
@@ -304,7 +350,7 @@ public class AgentExecutor {
      */
     private void safeFinish(long runId, RunStatus status, String error, String finalAnswer) {
         runRepository.findById(runId).ifPresent(run -> {
-            if (!run.status().isTerminal()) {
+            if (run.status() == RunStatus.RUNNING) {
                 runRepository.finish(runId, status, run.version(), error, finalAnswer);
             }
         });

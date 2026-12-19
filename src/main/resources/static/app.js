@@ -94,6 +94,9 @@ function appendMessage(role, text, meta) {
     container.scrollTop = container.scrollHeight;
 }
 
+// 同一页面内传输失败时，保留原请求键供同一用户重发相同消息。
+const pendingRequests = new Map();
+
 async function sendMessage(event) {
     event.preventDefault();
     const input = document.getElementById('message');
@@ -104,11 +107,16 @@ async function sendMessage(event) {
     input.value = '';
     input.style.height = 'auto';
 
+    const submission = JSON.stringify([state.userId, text]);
+    const key = pendingRequests.get(submission) || crypto.getRandomValues(new Uint32Array(4)).join('-');
+    pendingRequests.set(submission, key);
     try {
         const result = await api('/api/agent/runs', {
             method: 'POST',
+            headers: { 'Idempotency-Key': key },
             body: JSON.stringify({ message: text }),
         });
+        if (pendingRequests.get(submission) === key) pendingRequests.delete(submission);
         appendMessage('agent', result.answer || `（${result.status}）`,
             `runId=${result.runId} · runNo=${result.runNo} · status=${result.status}`);
 

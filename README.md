@@ -13,11 +13,11 @@
 | 重复建单 | `ticket.idempotency_key UNIQUE` + 幂等键由执行引擎注入，模型无法篡改 |
 | 崩溃恢复 | 调用 Tool **之前**先把 `agent_step` 写成 `RUNNING` 并提交，恢复时用幂等键反查业务表 |
 | 无法确认副作用 | `UNKNOWN` 状态转人工，禁止自动重试 |
-| 并发恢复 | `acquireForRecovery` 带版本条件接管 run，同一时刻只有一个实例能恢复 |
+| 并发恢复 | `acquireForRecovery` 带版本条件接管 run，同一版本只有一个实例能接管，未实现租约隔离 |
 | 越权 | 身份只来自服务端上下文，Tool 不接受模型传入的 `userId` |
 | 审计 | 业务过程写 `ticket_log`，Agent 执行过程写 `agent_step`，两张表职责分离 |
 | 请求级幂等 | `POST /api/agent/runs` 支持 `Idempotency-Key`：同用户同 key 复用已有 run 并重放 `final_answer`，客户端重试不会重复建单 |
-| 预算与超时 | Token 预算、run 截止时间、工具执行超时、单用户并发 run 上限全部在 `AgentExecutor` 强制执行 |
+| 预算与超时 | Token 预算、run 截止时间、工具执行超时、单用户并发 run 上限由执行器及仓储共同检查 |
 | 工具对账抽象 | 恢复服务不依赖任何业务表，由 `Tool.reconcile()` 声明对账能力；不支持对账且不可安全重试的工具标记 `UNKNOWN` 转人工 |
 | 降级 | 无 LLM key 用规则决策器，无 embedding key 用哈希向量，链路始终可跑 |
 
@@ -73,6 +73,14 @@ flowchart LR
 
 ---
 
+### 建单与恢复边界
+
+一次请求最多处理一个建单操作。规则决策器和执行器都检查用户原话，明确报修优先于排查关键词，否定、咨询等表达保守处理。中文规则仍可能误判，涉及高风险写入时需要独立确认。
+
+建单工具成功后直接用返回的单号生成回执，不再调用模型总结。后台扫描默认等待 300 秒，超过默认 120 秒执行期限后仍能核实已提交工单并重放回执。过期未命中的建单转人工，不会自动补建。模型请求仍受独立客户端超时限制，token 按响应记账，不能保证实际费用不超额。
+
+同一用户的活跃数检查与插入在同一个短事务中完成。同键竞争优先返回原任务，不同键超过上限返回 429。页面内相同用户重发未获响应的同一消息沿用请求键，刷新后不保留。
+
 ## 4. 崩溃恢复时序
 
 这是整个项目最值得讲的一段：**Tool 已经写库，step 还没标记成功，进程挂了。**
@@ -105,7 +113,7 @@ sequenceDiagram
     DB-->>R: 已存在
     R->>S: markSucceeded(reconciled=true)
     R->>E: resume(runId)
-    E->>S: DECISION(done=true)
+    E->>E: 从已确认的 ticketNo 生成回执
     E->>DB: run=SUCCEEDED
 ```
 
@@ -262,7 +270,7 @@ mvn test -Dtest=RecoveryEvalTest
 
 ### 8.4 不依赖 Docker 的单元测试
 
-`mvn test` 共 65 个测试：无 Docker 时 4 个 Testcontainers 用例跳过，其余 61 个全部通过。新增覆盖：
+`mvn test` 包含非容器测试和 PostgreSQL 集成测试。无 Docker 时容器用例会跳过，请核对 Surefire 报告。新增覆盖：
 
 - `LlmAgentDeciderTest`：stub ChatModel 验证原生 function calling 解析、工具定义下发、历史消息重建、token 统计与各类降级；
 - `AgentExecutorGuardTest`：Mockito 验证 Token 预算、截止时间、工具超时转人工、并发 run 上限、请求级幂等重放与 `final_answer` 持久化；
@@ -292,7 +300,7 @@ mvn test -Dtest=RecoveryEvalTest
    数据量小，少一个运维组件更重要。检索层通过 `KnowledgeRepository` 隔离，未来换向量库不影响业务代码。
 
 7. **为什么用原生 function calling 而不是让模型输出 JSON 文本**
-   工具定义通过 `toolSpecifications` 下发，模型返回结构化的 `toolExecutionRequests`，参数不再依赖正则截取；同时能拿到 `tokenUsage` 做预算控制。解析失败、未知工具、空响应仍统一退化为 `FINISH`，循环一定停得下来。
+   工具定义通过 `toolSpecifications` 下发，模型返回结构化的 `toolExecutionRequests`，参数不再依赖正则截取；同时能拿到 `tokenUsage` 做预算控制。解析失败、未知工具、空响应仍返回 `ERROR` 并结束为 FAILED，循环一定停得下来。
 
 8. **为什么恢复服务不直接查 ticket 表**
    早期版本在 `AgentRecoveryService` 里硬编码了 `TicketRepository`，新增任何有副作用的工具都要改恢复流程。现在由 `Tool` 自己声明 `supportsReconciliation()` / `reconcile(key)` / `safeToRetry()`：建单工具按幂等键反查工单，只读工具直接重试，两者都不是则标记 `UNKNOWN` 转人工。恢复协议对所有工具统一。
@@ -320,7 +328,7 @@ Redis `SETNX` 只能做快速拦截，正确性最终由数据库唯一约束兜
 
 ### Q4：恢复时怎么判断副作用是否已经发生？
 
-用幂等键反查业务表。查到工单 → 说明上次已经写成功，直接回填 observation 并标记 SUCCEEDED；查不到 → 说明副作用没发生，用同一个 key 重试。对不支持幂等键的外部工具，只能标记 UNKNOWN 转人工。
+用幂等键反查业务表。查到工单 → 说明上次已经写成功，直接回填 observation 并标记 SUCCEEDED；本地查询未命中且期限未过时用同一个 key 重试，过期未命中转人工。对不支持幂等键的外部工具，只能标记 UNKNOWN 转人工。
 
 ### Q5：UNKNOWN 为什么不能自动重试？
 
@@ -332,18 +340,18 @@ UNKNOWN 表示"无法确认副作用是否发生"，例如外部 API 超时、�
 
 ### Q7：恢复时怎么防止两个实例同时接管同一个 run？
 
-`acquireForRecovery` 是一条带版本条件的 UPDATE：`WHERE id=? AND status='RUNNING' AND version=?`。只有一个实例能更新成功，另一个返回 0 直接跳过。
+`acquireForRecovery` 是一条带版本条件的 UPDATE：`WHERE id=? AND status='RUNNING' AND version=?`。读取同一版本时只有一个实例能更新成功。后续读取新版本的实例仍可能再次接管。
 
 ### Q8：Agent 循环怎么保证一定停得下来？
 
 `AgentExecutor.runLoop` 里强制执行的约束：
 
 1. **最大步数**：`max-steps`，超出以 `FAILED` 收尾；
-2. **run 截止时间**：创建 run 时写入 `deadline`，每轮决策前检查，超时 `FAILED`；
+2. **run 截止时间**：创建 run 时写入 `deadline`，每轮决策前后检查，超时 `FAILED`；
 3. **Token 预算**：每次决策把 `tokenUsage` 累加到 `agent_run.total_tokens`，超过 `token_budget` 立即停止，不再执行工具；
 4. **工具超时**：`toolTimeoutSeconds` 用独立线程池 + `Future.get(timeout)` 约束，超时按协议标记 step `UNKNOWN`、run `WAITING_APPROVAL`，不自动重试；
 5. **单用户并发 run 上限**：`max-active-runs-per-user`，超出返回 429；
-6. **决策降级**：模型异常、空响应、未知工具统一退化为 `FINISH`。
+6. **决策降级**：模型异常、空响应、未知工具返回 `ERROR` 并结束为 FAILED。
 
 任何一条触发都必须能收尾。
 
@@ -409,7 +417,7 @@ Agent 的可靠性不取决于模型多强，而取决于"工具调用"和"状�
 - `/internal/debug/**` 仅用于演示，部署前必须关闭或加鉴权；
 - 恢复调度默认只处理 5 分钟无进展的 run（按 `created_at` 与最近 step `started_at` 的较大值判断），避免误接管正在执行的 run；
 - 工具超时通过 `Future.cancel(true)` 中断实现，不保证立即终止阻塞中的 JDBC 调用；超时后 step 标记 `UNKNOWN`、run 转 `WAITING_APPROVAL`，不会自动重试；
-- 单用户并发 run 上限的计数与创建之间不是原子操作，极端并发下可能多创建一个 run（步骤级幂等仍保证不会重复建单）；
+- 单用户准入依赖 PostgreSQL 用户行锁，所有新建 run 的入口都应经过该短事务；
 - `max-tool-calls-per-decision` 目前为预留配置：单次决策只执行模型返回的第一个工具调用。
 
 ---

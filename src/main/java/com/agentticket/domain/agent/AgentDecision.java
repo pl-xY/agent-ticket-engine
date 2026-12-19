@@ -6,7 +6,7 @@ import java.util.Map;
  * 一次模型决策的结果。
  *
  * <p>这是"结构化决策"的载体：执行引擎只认这个对象，不解析模型自由文本。
- * 解析失败时由 Decider 退化成 {@link #finish(String)}，保证循环一定停得下来。
+ * 解析失败时由 Decider 返回 {@link #error(String)}，保证循环一定停得下来。
  *
  * @param intent         意图标签，用于审计和统计
  * @param tool           要调用的工具名；done=true 时为 null
@@ -31,6 +31,10 @@ public record AgentDecision(
     public static AgentDecision callTool(String intent, String tool,
                                          Map<String, Object> args, String summary) {
         return new AgentDecision(intent, tool, args, false, null, summary, 0, 0);
+    }
+
+    public static AgentDecision error(String message) {
+        return new AgentDecision("ERROR", null, Map.of(), true, message, "decision failed", 0, 0);
     }
 
     public static AgentDecision finish(String answer) {

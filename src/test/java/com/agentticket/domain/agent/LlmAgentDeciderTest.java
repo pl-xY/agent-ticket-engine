@@ -116,7 +116,7 @@ class LlmAgentDeciderTest {
     }
 
     @Test
-    void unknownToolDegradesToFinish() {
+    void unknownToolReturnsError() {
         chatModel.response = ChatResponse.builder()
                 .aiMessage(AiMessage.from(ToolExecutionRequest.builder()
                         .id("call-9").name("dropDatabase").arguments("{}").build()))
@@ -130,12 +130,13 @@ class LlmAgentDeciderTest {
     }
 
     @Test
-    void modelExceptionDegradesToFinishInsteadOfThrowing() {
+    void modelExceptionReturnsErrorInsteadOfThrowing() {
         chatModel.failure = new IllegalStateException("timeout");
 
         AgentDecision decision = decider.decide("你好", List.of());
 
         assertThat(decision.done()).isTrue();
+        assertThat(decision.intent()).isEqualTo("ERROR");
         assertThat(decision.answer()).contains("模型调用失败");
         assertThat(decision.totalTokens()).isZero();
     }

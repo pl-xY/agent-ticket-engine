@@ -26,6 +26,20 @@ public class RuleBasedAgentDecider implements AgentDecider {
 
         String msg = userMessage == null ? "" : userMessage;
 
+        // 明确的建单请求优先于故障关键词
+        if (TicketIntent.allowsCreation(msg)) {
+            String title = msg.length() > 40 ? msg.substring(0, 40) : msg;
+            return AgentDecision.callTool(
+                    "CREATE_TICKET", "createTicket",
+                    Map.of(
+                            "title", title,
+                            "description", msg,
+                            "category", "OTHER",
+                            "priority", 3
+                    ),
+                    "用户明确要求创建工单");
+        }
+
         // 场景一：故障排查，优先查知识库（只读，无副作用）
         if (containsAny(msg, "怎么办", "怎么解决", "如何排查", "排查", "连不上", "连接不上",
                 "无法连接", "打不开", "不能访问", "访问不了")) {
@@ -40,20 +54,6 @@ public class RuleBasedAgentDecider implements AgentDecider {
             return AgentDecision.callTool(
                     "QUERY_TICKETS", "getMyTickets", Map.of(),
                     "用户想查询自己的工单");
-        }
-
-        // 场景三：创建工单
-        if (containsAny(msg, "提工单", "建单", "创建工单", "报修", "提交工单", "故障")) {
-            String title = msg.length() > 40 ? msg.substring(0, 40) : msg;
-            return AgentDecision.callTool(
-                    "CREATE_TICKET", "createTicket",
-                    Map.of(
-                            "title", title,
-                            "description", msg,
-                            "category", "OTHER",
-                            "priority", 3
-                    ),
-                    "用户明确要求创建工单");
         }
 
         return AgentDecision.finish("我可以帮你排查故障、查询自己的工单，或创建工单。请补充具体问题。");

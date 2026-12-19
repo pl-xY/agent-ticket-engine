@@ -33,7 +33,7 @@ import java.util.Optional;
  * RUNNING           → 按 Tool 声明的能力决定：
  *                       支持对账 → 用幂等键反查业务表
  *                         查到   = 副作用已发生 → 标记 SUCCEEDED，继续循环
- *                         查不到 = 副作用未发生 → 用同一幂等键立即重试
+ *                         查不到 → 只在期限内用原键重试，过期转人工
  *                       不支持对账但只读（safeToRetry）→ 同键重试
  *                       两者都不是 → 标记 UNKNOWN 转人工，禁止自动重试
  * UNKNOWN           → 转人工，禁止自动重试
@@ -75,10 +75,15 @@ public class AgentRecoveryService {
         int manual = 0;
 
         for (AgentRun run : runs) {
-            switch (recover(run.id())) {
-                case RESUMED -> resumed++;
-                case SKIPPED -> skipped++;
-                case MANUAL_INTERVENTION -> manual++;
+            try {
+                switch (recover(run.id())) {
+                    case RESUMED -> resumed++;
+                    case SKIPPED -> skipped++;
+                    case MANUAL_INTERVENTION -> manual++;
+                }
+            } catch (RuntimeException e) {
+                log.error("Recovery failed for run={}, will recheck later", run.id(), e);
+                skipped++;
             }
         }
         return new RecoveryReport(runs.size(), resumed, skipped, manual);
@@ -109,25 +114,17 @@ public class AgentRecoveryService {
             log.info("Recovering run={} step={} status={} decision={}",
                     runId, step.stepNo(), step.status(), decision);
 
-            switch (decision) {
-                case RECONCILE -> {
-                    RecoveryOutcome outcome = reconcile(run, step);
-                    if (outcome == RecoveryOutcome.MANUAL_INTERVENTION) {
-                        markWaitingApproval(runId, step);
-                        return RecoveryOutcome.MANUAL_INTERVENTION;
-                    }
-                }
+            RecoveryOutcome outcome = switch (decision) {
+                case RECONCILE -> reconcile(run, step);
                 case RETRY_SAFE -> retry(run, step);
-                case MANUAL_INTERVENTION -> {
-                    markWaitingApproval(runId, step);
-                    return RecoveryOutcome.MANUAL_INTERVENTION;
-                }
-                case REUSE_RESULT, SKIP -> {
-                    // 已经完成，直接继续
-                }
+                case MANUAL_INTERVENTION -> RecoveryOutcome.MANUAL_INTERVENTION;
+                case REUSE_RESULT, SKIP -> RecoveryOutcome.RESUMED;
+            };
+            if (outcome == RecoveryOutcome.MANUAL_INTERVENTION) {
+                markWaitingApproval(runId, step);
             }
+            if (outcome != RecoveryOutcome.RESUMED) return outcome;
         }
-
         // 未完成的 TOOL 已处理，继续把循环跑完
         AgentRun latest = runRepository.findById(runId).orElseThrow();
         if (latest.status() != RunStatus.RUNNING) {
@@ -165,18 +162,23 @@ public class AgentRecoveryService {
         if (tool.supportsReconciliation()) {
             Optional<Map<String, Object>> found = tool.reconcile(step.idempotencyKey());
             if (found.isPresent()) {
-                stepRepository.markSucceeded(step.id(), found.get(), null);
+                if (stepRepository.markSucceeded(step.id(), found.get(), null) == 0) {
+                    return RecoveryOutcome.SKIPPED;
+                }
                 log.info("Reconciled run={} step={}: side effect already exists, tool={}",
                         run.id(), step.stepNo(), tool.name());
                 return RecoveryOutcome.RESUMED;
+            }
+            if (run.deadline() != null && !Instant.now().isBefore(run.deadline())) {
+                stepRepository.markUnknown(step.id(), "Run expired, retry suppressed");
+                return RecoveryOutcome.MANUAL_INTERVENTION;
             }
             // 没有副作用：先标 FAILED 让 resetToRunning 能接管，再复用同一幂等键重试
             stepRepository.markFailed(step.id(),
                     "reconcile: no business side effect found, retry with same key", null);
             log.info("Reconciled run={} step={}: no side effect, retrying with key {}",
                     run.id(), step.stepNo(), step.idempotencyKey());
-            retry(run, step);
-            return RecoveryOutcome.RESUMED;
+            return retry(run, step);
         }
 
         if (tool.safeToRetry()) {
@@ -184,8 +186,7 @@ public class AgentRecoveryService {
                     "reconcile: read-only tool, retry with same key", null);
             log.info("Reconciled run={} step={}: read-only tool {}, retrying",
                     run.id(), step.stepNo(), tool.name());
-            retry(run, step);
-            return RecoveryOutcome.RESUMED;
+            return retry(run, step);
         }
 
         stepRepository.markUnknown(step.id(),
@@ -198,36 +199,37 @@ public class AgentRecoveryService {
     /**
      * FAILED / PENDING 的重试：复用同一个幂等键。
      */
-    private void retry(AgentRun run, AgentStep step) {
+    private RecoveryOutcome retry(AgentRun run, AgentStep step) {
         if (step.actionName() == null || !toolRegistry.contains(step.actionName())) {
             stepRepository.markUnknown(step.id(), "tool no longer registered: " + step.actionName());
-            return;
+            return RecoveryOutcome.MANUAL_INTERVENTION;
         }
         CurrentUser user = userLookup.require(run.userId());
         Tool tool = toolRegistry.get(step.actionName());
 
         if (stepRepository.resetToRunning(step.id()) == 0) {
             log.warn("Retry skipped, step state changed: run={} step={}", run.id(), step.stepNo());
-            return;
+            return RecoveryOutcome.SKIPPED;
         }
 
         long startedAt = System.currentTimeMillis();
         try {
-            ToolResult result = tool.execute(
+            ToolResult result = agentExecutor.executeTool(tool,
                     new ToolContext(run.id(), step.stepNo(), user, step.idempotencyKey()),
-                    step.actionArgs());
+                    step.actionArgs(), run.deadline());
 
             Map<String, Object> observation = new LinkedHashMap<>();
             observation.put("success", result.success());
             observation.put("data", result.data());
             observation.put("message", result.message());
             observation.put("retried", true);
-            stepRepository.markSucceeded(step.id(), observation,
+            int updated = stepRepository.markSucceeded(step.id(), observation,
                     (int) (System.currentTimeMillis() - startedAt));
+            return updated == 1 ? RecoveryOutcome.RESUMED : RecoveryOutcome.SKIPPED;
         } catch (Exception e) {
-            stepRepository.markFailed(step.id(), e.getMessage(),
-                    (int) (System.currentTimeMillis() - startedAt));
-            // 由 runLoop 的 decider 决定后续，不在这里终止整个 run
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            stepRepository.markUnknown(step.id(), "Retry result unknown: " + e.getMessage());
+            return RecoveryOutcome.MANUAL_INTERVENTION;
         }
     }
 

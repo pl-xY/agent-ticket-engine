@@ -36,7 +36,7 @@ import java.util.Map;
  * <p>历史步骤会被重建成标准的 assistant(tool_calls) / tool 消息序列，
  * 这样多步循环时模型看到的是真实对话轨迹，而不是拼接文本。
  *
- * <p>任何模型异常、空响应、未知工具都会退化为 FINISH，保证 Agent 循环一定停得下来。
+ * <p>任何模型异常、空响应、未知工具都会返回 ERROR，保证 Agent 循环一定停得下来。
  */
 public class LlmAgentDecider implements AgentDecider {
 
@@ -87,11 +87,11 @@ public class LlmAgentDecider implements AgentDecider {
             response = chatModel.chat(request);
         } catch (Exception e) {
             log.warn("LLM call failed: {}", e.getMessage());
-            return AgentDecision.finish("模型调用失败，请稍后重试。");
+            return AgentDecision.error("模型调用失败，请稍后重试。");
         }
 
         if (response == null) {
-            return AgentDecision.finish("模型没有返回内容。");
+            return AgentDecision.error("模型没有返回内容。");
         }
 
         TokenUsage usage = response.tokenUsage();
@@ -182,7 +182,7 @@ public class LlmAgentDecider implements AgentDecider {
 
     private AgentDecision toDecision(AiMessage aiMessage) {
         if (aiMessage == null) {
-            return AgentDecision.finish("模型没有返回内容。");
+            return AgentDecision.error("模型没有返回内容。");
         }
 
         List<ToolExecutionRequest> requests = aiMessage.toolExecutionRequests();
@@ -193,16 +193,19 @@ public class LlmAgentDecider implements AgentDecider {
             }
             ToolExecutionRequest req = requests.get(0);
             if (req.name() == null || !toolRegistry.contains(req.name())) {
-                return AgentDecision.finish("抱歉，我无法为这个请求选择合适的工具。");
+                return AgentDecision.error("抱歉，我无法为这个请求选择合适的工具。");
             }
             Map<String, Object> args = parseArgs(req.arguments());
+            if (args == null) {
+                return AgentDecision.error("工具参数格式错误，未执行。");
+            }
             String intent = TOOL_INTENTS.getOrDefault(req.name(), "CALL_TOOL");
             return AgentDecision.callTool(intent, req.name(), args, "调用工具 " + req.name());
         }
 
         String text = aiMessage.text();
         if (text == null || text.isBlank()) {
-            return AgentDecision.finish("模型没有返回内容。");
+            return AgentDecision.error("模型没有返回内容。");
         }
         return AgentDecision.finish(text.trim());
     }
@@ -217,8 +220,8 @@ public class LlmAgentDecider implements AgentDecider {
                     });
             return parsed == null ? Map.of() : parsed;
         } catch (Exception e) {
-            log.warn("Cannot parse tool arguments: {}", raw);
-            return Map.of();
+            log.warn("Cannot parse tool arguments");
+            return null;
         }
     }
 

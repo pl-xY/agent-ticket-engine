@@ -59,6 +59,15 @@ class DecisionEvalTest {
                 .isGreaterThanOrEqualTo(0.95);
     }
 
+    @Test
+    void refusesNegationAndPrioritizesExplicitCreateOverKnowledge() {
+        for (String message : List.of("不要报修", "先别帮我建单", "不需要提交工单", "网络故障",
+                "如何报修？", "我的报修记录", "不要建单，只想查询我的工单")) {
+            assertThat(decider.decide(message, List.of()).tool()).as(message).isNotEqualTo("createTicket");
+        }
+        assertThat(decider.decide("网络连不上，请直接报修", List.of()).tool()).isEqualTo("createTicket");
+    }
+
     private List<String> wrongToolCases() {
         return cases.stream().filter(evalCase -> {
             AgentDecision decision = decider.decide(evalCase.message(), List.of());
